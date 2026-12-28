@@ -52,6 +52,20 @@ ALIAS = {
 # configurations are no longer part of the reported panel.
 RETIRED_MODELS = {"ogbert_2m_sentence", "ogbert_110m_sentence"}
 
+# The released pair configurations were scored in the earlier 21-model sweep.
+# The five 2025 encoders have pair files on disk, but same_lcc_pairs was scored
+# on a different pair file (the dataset checksum differs), so the paper's pair
+# table excludes them from every row rather than mixing panels.
+TABLE_EXCLUDED_MODELS = {
+    "tab:pairs": {
+        "qwen3_embed_600m",
+        "embeddinggemma_300m",
+        "granite_small_r2",
+        "gte_modernbert_2k",
+        "gte_modernbert_8k",
+    },
+}
+
 # label -> (section file, columns, metric or None for primary_score)
 PER_MODEL = {
     "tab:baselines-cls": (
@@ -122,6 +136,22 @@ TASK_ROW_LABELS = {
         "subject": "lcc_retrieval",
         "genre form": "form_retrieval",
         "category": "category_retrieval",
+    },
+    "tab:pairs": {
+        "same subject": "same_lcc_pairs",
+        "same topic": "same_topic_pairs",
+        "topic overlap": "topic_overlap_pairs",
+        "same genre form": "same_form_pairs",
+        "same register": "same_register_pairs",
+        "same audience": "same_audience_pairs",
+    },
+    "tab:instruction": {
+        "same subject, different form": "instruction_same_subject_diff_form",
+        "same topic, different subject": "instruction_same_topic_diff_subject",
+        "same form, different subject": "instruction_same_form_diff_subject",
+        "same audience, different register": (
+            "instruction_same_audience_diff_register"
+        ),
     },
 }
 
@@ -311,7 +341,7 @@ def check_artifact_tables(sections: Path, tol: float) -> tuple[int, int]:
 
 
 def table_block(tex: str, label: str) -> str | None:
-    for m in re.finditer(r"\\begin\{table\*?\}.*?\\end\{table\*?\}", tex, re.S):
+    for m in re.finditer(r"\\begin\{table\*?\}.*?\\end\{table\*?\}", tex, re.DOTALL):
         if label in m.group(0):
             return m.group(0)
     return None
@@ -397,7 +427,14 @@ def main() -> int:
                 for x in re.findall(r"-?\$?\d\.\d{3,4}", m.group(2))
             ]
         # Tables are laid out either task-per-row or stat-per-row.
-        by_task = {t: scores(results, t, metric) for t in tasks}
+        excluded = TABLE_EXCLUDED_MODELS.get(label, set())
+        by_task = {
+            t: {
+                k: v for k, v in scores(results, t, metric).items() if k not in excluded
+            }
+            for t in tasks
+        }
+        seen_tasks: set[str] = set()
         stat_fn = {
             "best": max,
             "median": statistics.median,
@@ -431,8 +468,12 @@ def main() -> int:
                 task = TASK_ROW_LABELS.get(label, {}).get(rowname)
                 if task not in tasks:
                     continue
+                seen_tasks.add(task)
                 task_scores = by_task[task]
-                expected = [max(task_scores.values()), statistics.median(task_scores.values())]
+                expected = [
+                    max(task_scores.values()),
+                    statistics.median(task_scores.values()),
+                ]
                 if len(vals) == 3 and "bm25" in task_scores:
                     expected.append(task_scores["bm25"])
                 for stat, paper, art in zip(
@@ -445,6 +486,18 @@ def main() -> int:
                             f"  {RED}MISMATCH{RESET} {label} {rowname} {stat}: "
                             f"paper={paper} artifact={round(art, 4)}"
                         )
+
+        # A task-per-row table whose rows the parser did not recognise used to
+        # be skipped without a word, which is how the pair and instruction
+        # tables went unchecked while this script reported PASS.
+        if label in TASK_ROW_LABELS:
+            for task in tasks:
+                if task not in seen_tasks:
+                    checked += 1
+                    bad += 1
+                    logger.info(
+                        f"  {RED}UNCHECKED{RESET} {label}: no row matched {task}"
+                    )
 
     c2, b2 = check_artifact_tables(sections, args.tol)
     checked += c2
